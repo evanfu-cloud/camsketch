@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  html, body { margin:0; padding:0; background:#111; overflow:hidden; }
+  #canvas { display:block; }
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://esm.sh/three@0.180.0",
+    "three/addons/": "https://esm.sh/three@0.180.0/examples/jsm/"
+  }
+}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+
+// --- Parameters injected via URL query -----------------------------------
+// ?move=reverse_dolly&duration=5&fov=35&fps=30&width=1280&height=720
+const q = new URLSearchParams(location.search);
+const MOVE     = q.get('move')     || 'reverse_dolly';
+const DURATION = parseFloat(q.get('duration') || '5');   // seconds
+const FOV      = parseFloat(q.get('fov')      || '35');  // vertical fov
+const FPS      = parseInt(q.get('fps')        || '30', 10);
+const WIDTH    = parseInt(q.get('width')      || '1280', 10);
+const HEIGHT   = parseInt(q.get('height')     || '720', 10);
+
+// --- Scene setup ---------------------------------------------------------
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x2a2620);
+scene.fog = new THREE.Fog(0x2a2620, 8, 40);
+
+// Lights (needed for PBR skinned meshes like Soldier.glb)
+scene.add(new THREE.AmbientLight(0xffe7c8, 0.9));
+const keyLight = new THREE.DirectionalLight(0xffcf9a, 1.2);
+keyLight.position.set(6, 8, 6);
+scene.add(keyLight);
+const fillLight = new THREE.DirectionalLight(0x8fb4d8, 0.4);
+fillLight.position.set(-4, 4, -3);
+scene.add(fillLight);
+
+// Ground
+const groundGeo = new THREE.PlaneGeometry(200, 200);
+const groundMat = new THREE.MeshBasicMaterial({ color: 0x4a4238 });
+const ground = new THREE.Mesh(groundGeo, groundMat);
+ground.rotation.x = -Math.PI / 2;
+ground.position.y = 0;
+scene.add(ground);
+
+// Path (light strip down z-axis for depth cue)
+const pathGeo = new THREE.PlaneGeometry(2.4, 200);
+const pathMat = new THREE.MeshBasicMaterial({ color: 0x8a7a60 });
+const path = new THREE.Mesh(pathGeo, pathMat);
+path.rotation.x = -Math.PI / 2;
+path.position.y = 0.01;
+scene.add(path);
+
+// Subject: rigged humanoid loaded from Soldier.glb (Mixamo-compatible).
+// Contains bundled animations: Idle, Walk, Run. We drive AnimationMixer time
+// deterministically from the external Python driver via window.renderAt(t).
+const subject = new THREE.Group();
+scene.add(subject);
+subject.position.set(0, 0, 0);
+
+let mixer = null;
+let actions = {};       // { Idle, Walk, Run }
+let currentAction = null;
+let modelReady = false;
+let ANIM_CLIP_DURATION = 1.0;  // Walk cycle duration in seconds (set on load)
+
+const loader = new GLTFLoader();
+loader.load('Soldier.glb', (gltf) => {
+  const model = gltf.scene;
+  // Soldier.glb comes at ~1.75m tall by default. Feet at y=0.
+  // Keep the original textured materials — they give the humanoid a real
+  // photorealistic silhouette that Seedance can read as "a person".
+  subject.add(model);
+
+  mixer = new THREE.AnimationMixer(model);
+  for (const clip of gltf.animations) {
+    const action = mixer.clipAction(clip);
+    action.setLoop(THREE.LoopRepeat);
+    actions[clip.name] = action;
+  }
+  // Default to Walk; kick it on so it advances when we sample.
+  currentAction = actions['Walk'] || actions[Object.keys(actions)[0]];
+  currentAction.play();
+  ANIM_CLIP_DURATION = currentAction.getClip().duration;
+
+  modelReady = true;
+  // Signal ready to Python driver
+  document.title = 'READY';
+  // Sample initial pose
+  window.renderAt(0);
+}, undefined, (err) => {
+  console.error('GLB load failed', err);
+  document.title = 'ERROR';
+});
+
+// Sample the mixer at absolute time seconds (deterministic).
+// Instead of updating with delta, we set time directly on the action.
+function setAnimationTime(seconds) {
+  if (!mixer || !currentAction) return;
+  const wrapped = seconds % ANIM_CLIP_DURATION;
+  currentAction.time = wrapped;
+  mixer.update(0);   // 0 delta — apply the pose we just set
+}
+
+// Switch to a different clip name (e.g. 'Idle', 'Walk', 'Run').
+function useAnimation(name) {
+  if (!actions[name]) return;
+  if (currentAction) currentAction.stop();
+  currentAction = actions[name];
+  currentAction.reset().play();
+  ANIM_CLIP_DURATION = currentAction.getClip().duration;
+}
+
+// Compatibility wrappers so existing move fns can still call these.
+function walkCycle(t, cycles = 3, amp = 0.5) {
+  useAnimation('Walk');
+  // Walk animation cycles CYCLES times over t ∈ [0,1].
+  setAnimationTime(t * ANIM_CLIP_DURATION * cycles);
+}
+function idlePose(t) {
+  useAnimation('Idle');
+  setAnimationTime(t * ANIM_CLIP_DURATION);
+}
+
+// Trees / verticals along both sides for parallax depth cue
+function tree(x, z, hue) {
+  const g = new THREE.CylinderGeometry(0.25, 0.35, 6, 6);
+  const m = new THREE.MeshBasicMaterial({ color: hue });
+  const t = new THREE.Mesh(g, m);
+  t.position.set(x, 3, z);
+  scene.add(t);
+}
+for (let i = 0; i < 12; i++) {
+  const z = -3 - i * 3;
+  tree(-2.5, z, 0x6a5c48);
+  tree(+2.5, z, 0x6a5c48);
+}
+
+// Skybox-ish gradient plane way in the back
+const skyGeo = new THREE.PlaneGeometry(80, 30);
+const skyMat = new THREE.MeshBasicMaterial({ color: 0xffb56c });
+const sky = new THREE.Mesh(skyGeo, skyMat);
+sky.position.set(0, 8, -40);
+scene.add(sky);
+
+// --- Camera --------------------------------------------------------------
+const camera = new THREE.PerspectiveCamera(FOV, WIDTH / HEIGHT, 0.1, 200);
+camera.position.set(0, 1.55, 5);
+camera.lookAt(0, 1.4, 0);
+
+// --- Renderer ------------------------------------------------------------
+const canvas = document.getElementById('canvas');
+canvas.width = WIDTH;
+canvas.height = HEIGHT;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+renderer.setSize(WIDTH, HEIGHT, false);
+renderer.setPixelRatio(1);
+
+// --- Camera-move library -------------------------------------------------
+// Each function receives normalized time t ∈ [0,1] and mutates camera + subject.
+const MOVES = {
+  static: (t) => {},
+
+  slow_dolly_in: (t) => {
+    camera.position.z = 5 - t * 2.5;   // 5 → 2.5
+    camera.lookAt(0, 1.4, 0);
+  },
+
+  slow_dolly_out: (t) => {
+    camera.position.z = 3 + t * 3;
+    camera.lookAt(0, 1.4, 0);
+  },
+
+  reverse_dolly: (t) => {
+    // Subject walks forward toward the camera; camera also retreats slightly,
+    // net effect = subject grows in frame while background compression stays.
+    subject.position.z = 0 + t * 3.5;  // subject walks +3.5m toward camera
+    camera.position.z = 5 + t * 1.0;   // camera pulls back a touch
+    camera.lookAt(subject.position.x, 1.4, subject.position.z);
+  },
+
+  orbit_left_20deg: (t) => {
+    const a = -t * (Math.PI * 20 / 180);
+    const r = 5;
+    camera.position.set(Math.sin(a) * r, 1.55, Math.cos(a) * r);
+    camera.lookAt(0, 1.4, 0);
+  },
+
+  orbit_right_20deg: (t) => {
+    const a = t * (Math.PI * 20 / 180);
+    const r = 5;
+    camera.position.set(Math.sin(a) * r, 1.55, Math.cos(a) * r);
+    camera.lookAt(0, 1.4, 0);
+  },
+
+  crane_up: (t) => {
+    camera.position.y = 1.55 + t * 2.5;
+    camera.lookAt(0, 1.4 - t * 0.4, 0);
+  },
+
+  arc_around: (t) => {
+    // Half-orbit + slight rise
+    const a = t * (Math.PI * 60 / 180);
+    const r = 5;
+    camera.position.set(Math.sin(a) * r, 1.55 + t * 0.8, Math.cos(a) * r);
+    camera.lookAt(0, 1.4, 0);
+  },
+
+  handheld_follow: (t) => {
+    // Slow forward push + tiny wobble
+    camera.position.z = 5 - t * 2;
+    camera.position.x = Math.sin(t * 12) * 0.05;
+    camera.position.y = 1.55 + Math.cos(t * 9) * 0.03;
+    camera.lookAt(0, 1.4, 0);
+  },
+
+  parallax_pan_lr: (t) => {
+    camera.position.x = -1 + t * 2;   // -1 → +1
+    camera.lookAt(0, 1.4, 0);
+  },
+
+  tilt_up: (t) => {
+    camera.rotation.set(0, 0, 0);
+    camera.position.set(0, 1.55, 5);
+    camera.lookAt(0, 1.4 + t * 3, 0);
+  },
+
+  // Hitchcock / Vertigo dolly zoom: camera moves forward while FOV widens.
+  // Subject stays the same size in frame, but the background "explodes" out
+  // as perspective compression decreases — the world visually opens up around
+  // the (stationary-looking) subject. Impossible to describe reliably in text.
+  vertigo_zoom: (t) => {
+    const z0 = 5.0, z1 = 2.3;
+    const fov0 = 25, fov1 = 55;
+    camera.position.set(0, 1.55, z0 + (z1 - z0) * t);
+    camera.fov = fov0 + (fov1 - fov0) * t;
+    camera.updateProjectionMatrix();
+    camera.lookAt(0, 1.4, 0);
+  },
+
+  // COMPOUND move — subject walks slowly forward while camera crane-arcs
+  // 180° around her, rising, and pushing in on the last third. Six continuous
+  // parameters changing at once:
+  //   Camera: angular pos (0→180°), height (1.55→3.2m), radius (4.5→2.8m)
+  //   Subject: walking forward (z: 0 → -1.5m), body rotation (30°), walk-cycle limbs
+  // Look-at target follows subject's head so framing stays anchored.
+  crane_arc: (t) => {
+    const et = t < 0.5 ? 4*t*t*t : 1 - Math.pow(-2*t + 2, 3)/2;
+
+    // Subject walking forward through the world during the shot
+    subject.position.z = 0 - et * 1.5;
+    subject.rotation.y = et * Math.PI * (30/180);
+    walkCycle(t, /*cycles*/ 3, /*amp*/ 0.5);
+
+    // Camera crane-arc around subject's CURRENT position
+    const angle = et * Math.PI;
+    const height = 1.55 + et * 1.65;
+    const radius = 4.5 - Math.max(0, (et - 0.6)) * 4.25;
+    camera.position.set(
+      subject.position.x + Math.sin(angle) * radius,
+      height,
+      subject.position.z + Math.cos(angle) * radius,
+    );
+
+    camera.lookAt(
+      subject.position.x,
+      subject.position.y + 1.22,
+      subject.position.z,
+    );
+  },
+
+  // Simple walking forward + camera dolly retreat (updated for humanoid).
+  hero_walk: (t) => {
+    subject.position.z = 0 + t * 2.5;
+    walkCycle(t, /*cycles*/ 3, /*amp*/ 0.6);
+    camera.position.set(0, 1.55, 5 + t * 1.0);
+    camera.lookAt(subject.position.x, 1.4, subject.position.z);
+  },
+};
+
+// Override reverse_dolly to use the new humanoid walk cycle
+MOVES.reverse_dolly = (t) => {
+  subject.position.z = 0 + t * 3.5;
+  walkCycle(t, 3, 0.6);
+  camera.position.z = 5 + t * 1.0;
+  camera.lookAt(subject.position.x, 1.4, subject.position.z);
+};
+
+// Also give idle moves subtle breathing so the mannequin doesn't look frozen
+const _origStatic = MOVES.static;
+MOVES.static = (t) => { _origStatic(t); idlePose(t); };
+
+const moveFn = MOVES[MOVE] || MOVES.static;
+
+// --- Deterministic frame driver -----------------------------------------
+// External driver (Python via Playwright) will call window.renderAt(t) where
+// t ∈ [0, 1]. No self-running rAF loop — every frame is rendered on demand.
+// READY signal is fired inside the GLB loader callback once the model is
+// loaded and ready to be sampled.
+window.renderAt = function (t) {
+  moveFn(t);
+  renderer.render(scene, camera);
+};
+</script>
+</body>
+</html>

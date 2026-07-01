@@ -1,0 +1,46 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "camsketch"
+version = "0.1.0"
+description = "Programmatic camera reference videos for AI video generation — Blender-free."
+readme = "README.md"
+license = { text = "MIT" }
+authors = [{ name = "Sorcara" }]
+requires-python = ">=3.10"
+keywords = [
+    "camera-control", "video-generation", "ai-video", "seedance",
+    "kling", "runway", "playwright", "three-js", "previz"
+]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Operating System :: OS Independent",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Topic :: Multimedia :: Video",
+]
+dependencies = [
+    "playwright>=1.40",
+]
+
+[project.optional-dependencies]
+dev = ["pytest>=7.0", "ruff>=0.1"]
+
+[project.scripts]
+camsketch = "camsketch.cli:main"
+
+[project.urls]
+Homepage = "https://github.com/Sorcara/camsketch"
+Repository = "https://github.com/Sorcara/camsketch"
+Issues = "https://github.com/Sorcara/camsketch/issues"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/camsketch"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"src/camsketch/assets/scene.html" = "camsketch/assets/scene.html"
+"src/camsketch/assets/Soldier.glb" = "camsketch/assets/Soldier.glb"
